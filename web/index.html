@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Arkanoid Telegram Bot</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #10141f;
+        --panel: #1b2230;
+        --text: #f5f7fb;
+        --muted: #9da8bd;
+        --accent: #23c6a7;
+        --danger: #ff5b6e;
+        --gold: #ffd166;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: var(--bg);
+        color: var(--text);
+        font-family:
+          Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+          "Segoe UI", sans-serif;
+        display: grid;
+        place-items: center;
+      }
+
+      main {
+        width: min(100vw, 860px);
+        padding: 16px;
+      }
+
+      .topbar {
+        align-items: center;
+        display: flex;
+        gap: 12px;
+        justify-content: space-between;
+        margin-bottom: 10px;
+      }
+
+      h1 {
+        font-size: 22px;
+        line-height: 1.1;
+        margin: 0;
+      }
+
+      .stats {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+      }
+
+      .stat {
+        background: var(--panel);
+        border: 1px solid #2b3548;
+        border-radius: 8px;
+        color: var(--muted);
+        font-size: 13px;
+        min-width: 88px;
+        padding: 8px 10px;
+      }
+
+      .stat strong {
+        color: var(--text);
+        display: block;
+        font-size: 18px;
+      }
+
+      .board {
+        background: #070a10;
+        border: 1px solid #2b3548;
+        border-radius: 8px;
+        overflow: hidden;
+        position: relative;
+      }
+
+      canvas {
+        display: block;
+        width: 100%;
+        aspect-ratio: 16 / 10;
+        touch-action: none;
+      }
+
+      .overlay {
+        align-items: center;
+        background: rgb(7 10 16 / 0.72);
+        display: flex;
+        inset: 0;
+        justify-content: center;
+        padding: 24px;
+        position: absolute;
+        text-align: center;
+      }
+
+      .overlay[hidden] {
+        display: none;
+      }
+
+      .overlay h2 {
+        font-size: 28px;
+        margin: 0 0 8px;
+      }
+
+      .overlay p {
+        color: var(--muted);
+        margin: 0 0 18px;
+      }
+
+      button {
+        appearance: none;
+        background: var(--accent);
+        border: 0;
+        border-radius: 8px;
+        color: #04120f;
+        cursor: pointer;
+        font-size: 16px;
+        font-weight: 700;
+        min-height: 44px;
+        padding: 0 18px;
+      }
+
+      .leaderboard {
+        margin-top: 12px;
+        color: var(--muted);
+        font-size: 14px;
+      }
+
+      .leaderboard ol {
+        margin: 8px 0 0;
+        padding-left: 24px;
+      }
+
+      .leaderboard li {
+        margin: 4px 0;
+      }
+
+      @media (max-width: 560px) {
+        main {
+          padding: 10px;
+        }
+
+        .topbar {
+          align-items: stretch;
+          flex-direction: column;
+        }
+
+        .stats {
+          justify-content: stretch;
+        }
+
+        .stat {
+          flex: 1;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="topbar">
+        <h1>Arkanoid</h1>
+        <div class="stats">
+          <div class="stat">Score <strong id="score">0</strong></div>
+          <div class="stat">Lives <strong id="lives">3</strong></div>
+          <div class="stat">Level <strong id="level">1</strong></div>
+        </div>
+      </div>
+
+      <section class="board">
+        <canvas id="game" width="960" height="600"></canvas>
+        <div id="overlay" class="overlay">
+          <div>
+            <h2 id="overlay-title">Ready?</h2>
+            <p id="overlay-text">Use touch, mouse, or arrow keys to move.</p>
+            <button id="start">Start Game</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="leaderboard">
+        <strong>Leaderboard</strong>
+        <ol id="scores"></ol>
+      </section>
+    </main>
+
+    <script>
+      const telegram = window.Telegram?.WebApp;
+      telegram?.ready();
+      telegram?.expand();
+
+      const canvas = document.querySelector("#game");
+      const ctx = canvas.getContext("2d");
+      const scoreEl = document.querySelector("#score");
+      const livesEl = document.querySelector("#lives");
+      const levelEl = document.querySelector("#level");
+      const overlay = document.querySelector("#overlay");
+      const overlayTitle = document.querySelector("#overlay-title");
+      const overlayText = document.querySelector("#overlay-text");
+      const startButton = document.querySelector("#start");
+      const scoresEl = document.querySelector("#scores");
+
+      const state = {
+        running: false,
+        score: 0,
+        lives: 3,
+        level: 1,
+        paddle: { x: 405, y: 552, w: 150, h: 18, speed: 9 },
+        ball: { x: 480, y: 520, r: 10, dx: 4, dy: -5 },
+        keys: new Set(),
+        bricks: [],
+      };
+
+      function resetBricks() {
+        state.bricks = [];
+        const rows = Math.min(4 + state.level, 8);
+        const cols = 10;
+        const gap = 10;
+        const top = 72;
+        const side = 36;
+        const width = (canvas.width - side * 2 - gap * (cols - 1)) / cols;
+        const height = 26;
+        for (let row = 0; row < rows; row += 1) {
+          for (let col = 0; col < cols; col += 1) {
+            state.bricks.push({
+              x: side + col * (width + gap),
+              y: top + row * (height + gap),
+              w: width,
+              h: height,
+              alive: true,
+              color: ["#23c6a7", "#ffd166", "#7aa2ff", "#ff7a90"][row % 4],
+            });
+          }
+        }
+      }
+
+      function resetBall() {
+        state.paddle.x = (canvas.width - state.paddle.w) / 2;
+        state.ball.x = canvas.width / 2;
+        state.ball.y = state.paddle.y - 24;
+        const direction = Math.random() > 0.5 ? 1 : -1;
+        state.ball.dx = direction * (4 + state.level * 0.45);
+        state.ball.dy = -(5 + state.level * 0.35);
+      }
+
+      function updateStats() {
+        scoreEl.textContent = state.score;
+        livesEl.textContent = state.lives;
+        levelEl.textContent = state.level;
+      }
+
+      function startGame() {
+        state.running = true;
+        state.score = 0;
+        state.lives = 3;
+        state.level = 1;
+        resetBricks();
+        resetBall();
+        updateStats();
+        overlay.hidden = true;
+        requestAnimationFrame(tick);
+      }
+
+      function showOverlay(title, text, buttonText = "Play Again") {
+        overlayTitle.textContent = title;
+        overlayText.textContent = text;
+        startButton.textContent = buttonText;
+        overlay.hidden = false;
+      }
+
+      function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        const gradient = ctx.createLinearGradient(0, 0, 0, canvas.height);
+        gradient.addColorStop(0, "#101827");
+        gradient.addColorStop(1, "#070a10");
+        ctx.fillStyle = gradient;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        for (const brick of state.bricks) {
+          if (!brick.alive) continue;
+          ctx.fillStyle = brick.color;
+          roundRect(brick.x, brick.y, brick.w, brick.h, 5);
+          ctx.fill();
+        }
+
+        ctx.fillStyle = "#f5f7fb";
+        roundRect(state.paddle.x, state.paddle.y, state.paddle.w, state.paddle.h, 9);
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(state.ball.x, state.ball.y, state.ball.r, 0, Math.PI * 2);
+        ctx.fillStyle = "#ff5b6e";
+        ctx.fill();
+      }
+
+      function roundRect(x, y, width, height, radius) {
+        ctx.beginPath();
+        ctx.moveTo(x + radius, y);
+        ctx.arcTo(x + width, y, x + width, y + height, radius);
+        ctx.arcTo(x + width, y + height, x, y + height, radius);
+        ctx.arcTo(x, y + height, x, y, radius);
+        ctx.arcTo(x, y, x + width, y, radius);
+        ctx.closePath();
+      }
+
+      function tick() {
+        if (!state.running) return;
+        movePaddle();
+        moveBall();
+        draw();
+        requestAnimationFrame(tick);
+      }
+
+      function movePaddle() {
+        if (state.keys.has("ArrowLeft") || state.keys.has("a")) {
+          state.paddle.x -= state.paddle.speed;
+        }
+        if (state.keys.has("ArrowRight") || state.keys.has("d")) {
+          state.paddle.x += state.paddle.speed;
+        }
+        state.paddle.x = Math.max(0, Math.min(canvas.width - state.paddle.w, state.paddle.x));
+      }
+
+      function moveBall() {
+        const ball = state.ball;
+        ball.x += ball.dx;
+        ball.y += ball.dy;
+
+        if (ball.x - ball.r < 0 || ball.x + ball.r > canvas.width) {
+          ball.dx *= -1;
+        }
+        if (ball.y - ball.r < 0) {
+          ball.dy *= -1;
+        }
+
+        const paddle = state.paddle;
+        const hitsPaddle =
+          ball.y + ball.r >= paddle.y &&
+          ball.y - ball.r <= paddle.y + paddle.h &&
+          ball.x >= paddle.x &&
+          ball.x <= paddle.x + paddle.w &&
+          ball.dy > 0;
+
+        if (hitsPaddle) {
+          const hit = (ball.x - (paddle.x + paddle.w / 2)) / (paddle.w / 2);
+          ball.dx = hit * (6 + state.level * 0.4);
+          ball.dy = -Math.abs(ball.dy) - 0.05;
+          ball.y = paddle.y - ball.r;
+        }
+
+        for (const brick of state.bricks) {
+          if (!brick.alive) continue;
+          const hitBrick =
+            ball.x + ball.r > brick.x &&
+            ball.x - ball.r < brick.x + brick.w &&
+            ball.y + ball.r > brick.y &&
+            ball.y - ball.r < brick.y + brick.h;
+          if (!hitBrick) continue;
+          brick.alive = false;
+          ball.dy *= -1;
+          state.score += 10 * state.level;
+          updateStats();
+          break;
+        }
+
+        if (state.bricks.every((brick) => !brick.alive)) {
+          state.level += 1;
+          resetBricks();
+          resetBall();
+          updateStats();
+        }
+
+        if (ball.y - ball.r > canvas.height) {
+          state.lives -= 1;
+          updateStats();
+          if (state.lives <= 0) {
+            endGame();
+          } else {
+            resetBall();
+          }
+        }
+      }
+
+      async function endGame() {
+        state.running = false;
+        showOverlay("Game Over", `Final score: ${state.score}`);
+        await submitScore();
+        await loadScores();
+      }
+
+      async function submitScore() {
+        const initData = telegram?.initData || "";
+        if (!initData) return;
+        try {
+          await fetch("/api/score", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ score: state.score, initData }),
+          });
+        } catch (error) {
+          console.warn("Unable to submit score", error);
+        }
+      }
+
+      async function loadScores() {
+        try {
+          const response = await fetch("/api/scores");
+          const data = await response.json();
+          scoresEl.innerHTML = "";
+          for (const row of data.scores || []) {
+            const li = document.createElement("li");
+            li.textContent = `${row.name} - ${row.score}`;
+            scoresEl.appendChild(li);
+          }
+        } catch (error) {
+          scoresEl.innerHTML = "<li>Scores unavailable</li>";
+        }
+      }
+
+      window.addEventListener("keydown", (event) => state.keys.add(event.key));
+      window.addEventListener("keyup", (event) => state.keys.delete(event.key));
+      canvas.addEventListener("pointermove", (event) => {
+        const rect = canvas.getBoundingClientRect();
+        const x = ((event.clientX - rect.left) / rect.width) * canvas.width;
+        state.paddle.x = Math.max(0, Math.min(canvas.width - state.paddle.w, x - state.paddle.w / 2));
+      });
+      startButton.addEventListener("click", startGame);
+
+      resetBricks();
+      resetBall();
+      updateStats();
+      draw();
+      loadScores();
+    </script>
+  </body>
+</html>
